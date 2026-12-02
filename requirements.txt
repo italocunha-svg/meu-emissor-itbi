@@ -1,4 +1,4 @@
 streamlit
-playwright
+playwright==1.64.1
 pdfplumber
 pandas
