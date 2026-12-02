@@ -103,41 +103,52 @@ submit_button = st.button("🚀 Gerar Lote de Documentos", type="primary")
 # 3. MOTOR DE AUTOMAÇÃO EM LOTE
 # ==========================================
 def gerar_lote_zip(df_valido):
-    # Cria o arquivo ZIP invisível na memória do servidor
     zip_buffer = io.BytesIO()
     
     with sync_playwright() as p:
+        # Removidos --single-process e --no-zygote (congelam o Chromium 1.64+ no Docker)
         browser = p.chromium.launch(
             headless=True,
-            args=["--disable-dev-shm-usage", "--no-sandbox", "--disable-setuid-sandbox", "--disable-gpu", "--no-zygote", "--single-process", "--disable-features=site-per-process"]
+            args=[
+                "--disable-dev-shm-usage",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-gpu"
+            ]
         )
-        context = browser.new_context(accept_downloads=True, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
+        context = browser.new_context(
+            accept_downloads=True,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
         page = context.new_page()
         
-        # Abre o arquivo ZIP para começarmos a colocar os PDFs dentro
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            
-            # Conta o progresso
             total_arquivos = len(df_valido)
             barra_progresso = st.progress(0)
             status_texto = st.empty()
 
             try:
-                # Login / Autenticação (feita 1 vez só)
                 status_texto.text("Acessando sistema Elmar...")
-                page.goto("https://tributos.elmartecnologia.com.br/portal/?ecode=201082", wait_until="domcontentloaded", timeout=60000)
+                page.goto(
+                    "https://tributos.elmartecnologia.com.br/portal/?ecode=201082",
+                    wait_until="domcontentloaded",
+                    timeout=60000
+                )
                 time.sleep(2)
                 
-                # Loop por cada linha da tabela
-                for index, row in df_valido.iterrows():
+                for i, (_, row) in enumerate(df_valido.iterrows(), start=1):
                     insc = str(row['Inscrição']).strip()
                     prop = str(row['CPF Vendedor']).strip()
                     compr = str(row['CPF Comprador']).strip()
                     
-                    status_texto.text(f"Emitindo Inscrição: {insc} ({index+1}/{total_arquivos})")
+                    status_texto.text(f"Emitindo Inscrição: {insc} ({i}/{total_arquivos})")
                     
                     # --- CND ---
-                    page.goto("https://tributos.elmartecnologia.com.br/portal/buscaCertidaoImob.php", wait_until="domcontentloaded", timeout=60000)
+                    page.goto(
+                        "https://tributos.elmartecnologia.com.br/portal/buscaCertidaoImob.php",
+                        wait_until="domcontentloaded",
+                        timeout=60000
+                    )
                     page.locator("#vINSCRICAO").wait_for(state="visible", timeout=30000)
                     page.fill("#vINSCRICAO", insc)
                     with context.expect_page() as popup_cnd:
@@ -146,11 +157,15 @@ def gerar_lote_zip(df_valido):
                     aba_cnd = popup_cnd.value
                     aba_cnd.wait_for_load_state("networkidle")
                     pdf_cnd = aba_cnd.pdf(format="A4", print_background=True)
-                    zip_file.writestr(f"CND_{insc}.pdf", pdf_cnd) # Salva no ZIP
+                    zip_file.writestr(f"CND_{insc}.pdf", pdf_cnd)
                     aba_cnd.close()
 
                     # --- ITBI ---
-                    page.goto("https://tributos.elmartecnologia.com.br/portal/buscaITBI.php", wait_until="domcontentloaded", timeout=60000)
+                    page.goto(
+                        "https://tributos.elmartecnologia.com.br/portal/buscaITBI.php",
+                        wait_until="domcontentloaded",
+                        timeout=60000
+                    )
                     page.locator("#INSCRICAO").wait_for(state="visible", timeout=30000)
                     page.fill("#INSCRICAO", insc)
                     page.fill("#CPF_PROP", prop)
@@ -161,16 +176,22 @@ def gerar_lote_zip(df_valido):
                     aba_itbi = popup_itbi.value
                     aba_itbi.wait_for_load_state("networkidle")
                     pdf_itbi = aba_itbi.pdf(format="A4", print_background=True)
-                    zip_file.writestr(f"ITBI_{insc}.pdf", pdf_itbi) # Salva no ZIP
+                    zip_file.writestr(f"ITBI_{insc}.pdf", pdf_itbi)
                     aba_itbi.close()
                     
-                    # Atualiza a barra de progresso
-                    barra_progresso.progress((index + 1) / total_arquivos)
+                    barra_progresso.progress(i / total_arquivos)
 
             except Exception as e:
-                page.screenshot(path="erro_automacao.png")
-                st.error("Erro na navegação do robô durante o lote. Veja a tela onde ele parou:")
-                st.image("erro_automacao.png")
+                # Exibe a causa original ANTES de tentar o print
+                st.error(f"Erro real durante a automação: {e}")
+                
+                # Print protegido com timeout curto para nunca derrubar o app
+                try:
+                    page.screenshot(path="erro_automacao.png", timeout=5000, animations="disabled")
+                    st.image("erro_automacao.png")
+                except Exception:
+                    st.warning("Não foi possível capturar a tela no momento do erro.")
+                
                 browser.close()
                 return None
                 
